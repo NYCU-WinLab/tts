@@ -102,7 +102,7 @@ export function profileName(kc: KeycloakUser): string {
  * Creates the member for a Keycloak account that has never signed in here,
  * from Keycloak's own record (not the token), so the account must still be
  * enabled. Like the website, it never joins an existing member that has the
- * same email (accountLinking is off): that person signs in on the website.
+ * same email (accountLinking is off): a TTS admin sorts that out.
  */
 async function firstConnect(sub: string): Promise<string> {
   let kc: KeycloakUser | null
@@ -113,46 +113,69 @@ async function firstConnect(sub: string): Promise<string> {
   }
   if (!kc || kc.enabled !== true)
     throw new TokenRefused(403, "no longer a lab member")
-  const email = kc.email?.trim()
+  // Better Auth keeps emails in lower case; match it.
+  const email = kc.email?.trim().toLowerCase()
   if (!email)
     throw new TokenRefused(
       403,
-      "your lab account has no email; sign in at the TTS website once, then connect again"
+      "your lab account has no email; ask a lab admin to add one"
     )
-  return db.transaction(async (tx) => {
-    // Two first calls at once must not make two members.
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${sub}))`)
-    const [link] = await tx
-      .select({ userId: account.userId })
-      .from(account)
-      .where(
-        and(eq(account.providerId, "keycloak"), eq(account.accountId, sub))
-      )
-    if (link) return link.userId
-    const [taken] = await tx
-      .select({ id: user.id })
-      .from(user)
-      .where(eq(user.email, email))
-    if (taken)
-      throw new TokenRefused(
-        403,
-        "sign in at the TTS website once, then connect again"
-      )
-    const [created] = await tx
-      .insert(user)
-      .values({
-        name: profileName(kc),
-        email,
-        emailVerified: kc.emailVerified === true,
-        username: kc.username,
+  try {
+    return await db.transaction(async (tx) => {
+      // Two first calls at once must not make two members.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${sub}))`)
+      const [link] = await tx
+        .select({ userId: account.userId })
+        .from(account)
+        .where(
+          and(eq(account.providerId, "keycloak"), eq(account.accountId, sub))
+        )
+      if (link) return link.userId
+      const [taken] = await tx
+        .select({ id: user.id })
+        .from(user)
+        .where(eq(user.email, email))
+      if (taken)
+        throw new TokenRefused(
+          403,
+          "another TTS member already has your email; ask a TTS admin"
+        )
+      const [created] = await tx
+        .insert(user)
+        .values({
+          name: profileName(kc),
+          email,
+          emailVerified: kc.emailVerified === true,
+          username: kc.username,
+        })
+        .returning({ id: user.id })
+      await tx.insert(account).values({
+        accountId: sub,
+        providerId: "keycloak",
+        userId: created.id,
+        updatedAt: new Date(),
       })
-      .returning({ id: user.id })
-    await tx.insert(account).values({
-      accountId: sub,
-      providerId: "keycloak",
-      userId: created.id,
-      updatedAt: new Date(),
+      return created.id
     })
-    return created.id
-  })
+  } catch (error) {
+    // The website sign-in made the same member at the same moment, or another
+    // account took this email: the unique email index stops the second row.
+    if (!isUniqueViolation(error)) throw error
+    const userId = await linkedUser(sub)
+    if (userId) return userId
+    throw new TokenRefused(
+      403,
+      "another TTS member already has your email; ask a TTS admin"
+    )
+  }
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  for (
+    let e = error;
+    e && typeof e === "object";
+    e = (e as { cause?: unknown }).cause
+  )
+    if ((e as { code?: unknown }).code === "23505") return true
+  return false
 }
