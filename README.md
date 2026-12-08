@@ -85,7 +85,7 @@ A `name` is ignored: the voice takes your name. `shared=true` lets every member 
 
 ## MCP
 
-`https://tts.winlab.tw/mcp`. Sign in through the lab Keycloak with the public client `tts-mcp`; Keycloak's registration is closed, so the client id has to be given. Sign in on the website once first, so your account exists here.
+`https://tts.winlab.tw/mcp`. Sign in through the lab Keycloak with the public client `tts-mcp`; Keycloak's registration is closed, so the client id has to be given. The first connection makes your account here if you have never signed in on the website.
 
 ```sh
 claude mcp add --transport http tts https://tts.winlab.tw/mcp --client-id tts-mcp --callback-port 3118
