@@ -1,8 +1,9 @@
-import { and, eq } from "drizzle-orm"
+import { and, eq, sql } from "drizzle-orm"
 import { createRemoteJWKSet, errors, jwtVerify } from "jose"
 
 import { db } from "@/lib/db"
-import { account } from "@/lib/db/schema"
+import { account, user } from "@/lib/db/schema"
+import { findKeycloakUser, type KeycloakUser } from "@/lib/keycloak"
 
 // MCP clients sign in at Keycloak (realm winlab) with the public client
 // tts-mcp, and /mcp takes the Keycloak access token. The issuer and its keys
@@ -64,25 +65,117 @@ export async function verifyKeycloakToken(
     throw new TokenRefused(401, "not an access token")
   if (claims.azp !== mcpClient())
     throw new TokenRefused(401, "token not issued for this MCP server")
-  // The member is whoever signed in here with this Keycloak account. A
-  // service account, or someone who never signed in, has no such row.
-  const [link] = await db
-    .select({ userId: account.userId })
-    .from(account)
-    .where(
-      and(eq(account.providerId, "keycloak"), eq(account.accountId, claims.sub))
-    )
-  if (!link)
-    throw new TokenRefused(
-      403,
-      "sign in at the TTS website once, then connect again"
-    )
+  // The member is whoever signed in here with this Keycloak account. Someone
+  // who connects over MCP before ever opening the website is made a member
+  // here the way the website sign-in would.
+  const userId =
+    (await linkedUser(claims.sub)) ?? (await firstConnect(claims.sub))
   return {
-    userId: link.userId,
+    userId,
     clientId: claims.azp,
     scopes: String(claims.scope ?? "")
       .split(" ")
       .filter(Boolean),
     expiresAt: claims.exp,
   }
+}
+
+async function linkedUser(sub: string): Promise<string | null> {
+  const [link] = await db
+    .select({ userId: account.userId })
+    .from(account)
+    .where(and(eq(account.providerId, "keycloak"), eq(account.accountId, sub)))
+  return link?.userId ?? null
+}
+
+/** The website sign-in's name: chinese_name, else the full name, else the
+ * username (mapProfileToUser in lib/auth). */
+export function profileName(kc: KeycloakUser): string {
+  return (
+    kc.attributes?.chinese_name?.[0]?.trim() ||
+    [kc.firstName, kc.lastName].filter(Boolean).join(" ").trim() ||
+    kc.username
+  )
+}
+
+/**
+ * Creates the member for a Keycloak account that has never signed in here,
+ * from Keycloak's own record (not the token), so the account must still be
+ * enabled. Like the website, it never joins an existing member that has the
+ * same email (accountLinking is off): a TTS admin sorts that out.
+ */
+async function firstConnect(sub: string): Promise<string> {
+  let kc: KeycloakUser | null
+  try {
+    kc = await findKeycloakUser(sub)
+  } catch {
+    throw new TokenRefused(503, "cannot reach Keycloak to check membership")
+  }
+  if (!kc || kc.enabled !== true)
+    throw new TokenRefused(403, "no longer a lab member")
+  // Better Auth keeps emails in lower case; match it.
+  const email = kc.email?.trim().toLowerCase()
+  if (!email)
+    throw new TokenRefused(
+      403,
+      "your lab account has no email; ask a lab admin to add one"
+    )
+  try {
+    return await db.transaction(async (tx) => {
+      // Two first calls at once must not make two members.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${sub}))`)
+      const [link] = await tx
+        .select({ userId: account.userId })
+        .from(account)
+        .where(
+          and(eq(account.providerId, "keycloak"), eq(account.accountId, sub))
+        )
+      if (link) return link.userId
+      const [taken] = await tx
+        .select({ id: user.id })
+        .from(user)
+        .where(eq(user.email, email))
+      if (taken)
+        throw new TokenRefused(
+          403,
+          "another TTS member already has your email; ask a TTS admin"
+        )
+      const [created] = await tx
+        .insert(user)
+        .values({
+          name: profileName(kc),
+          email,
+          emailVerified: kc.emailVerified === true,
+          username: kc.username,
+        })
+        .returning({ id: user.id })
+      await tx.insert(account).values({
+        accountId: sub,
+        providerId: "keycloak",
+        userId: created.id,
+        updatedAt: new Date(),
+      })
+      return created.id
+    })
+  } catch (error) {
+    // The website sign-in made the same member at the same moment, or another
+    // account took this email: the unique email index stops the second row.
+    if (!isUniqueViolation(error)) throw error
+    const userId = await linkedUser(sub)
+    if (userId) return userId
+    throw new TokenRefused(
+      403,
+      "another TTS member already has your email; ask a TTS admin"
+    )
+  }
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  for (
+    let e = error;
+    e && typeof e === "object";
+    e = (e as { cause?: unknown }).cause
+  )
+    if ((e as { code?: unknown }).code === "23505") return true
+  return false
 }

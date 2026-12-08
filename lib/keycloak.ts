@@ -53,6 +53,7 @@ export type KeycloakUser = {
   username: string
   enabled?: boolean
   email?: string
+  emailVerified?: boolean
   firstName?: string
   lastName?: string
   attributes?: Record<string, string[]>
