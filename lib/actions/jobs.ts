@@ -5,7 +5,7 @@
 // worker routes and the actions in this folder use these.
 import { createHash, timingSafeEqual } from "node:crypto"
 
-import { and, eq, lt, ne, sql } from "drizzle-orm"
+import { and, eq, gte, lt, ne, sql } from "drizzle-orm"
 
 import { db } from "@/lib/db"
 import { job, voice, voiceConsent } from "@/lib/db/schema"
@@ -14,6 +14,9 @@ export type JobKind = "speech" | "transcription" | "consent" | "voice"
 
 /** A job the worker has not reported on in this long went with a crash. */
 const RUNNING_TIMEOUT_MS = 5 * 60 * 1000
+/** A job the worker took this many times and crashed on each fails, so a
+ * request that crashes the worker cannot hold the queue for good. */
+const MAX_ATTEMPTS = 2
 /** The secret link to a speech result works this long; the member's own
  * history keeps the audio until they delete it. */
 export const RESULT_TTL_MS = 24 * 60 * 60 * 1000
@@ -173,21 +176,44 @@ export async function sweepTranscriptions() {
 export async function claimNext(worker: string, waitMs: number) {
   markWorkerSeen()
   await sweepTranscriptions()
-  // A job left running by a worker that died goes back in the queue once.
-  await db
-    .update(job)
-    .set({ status: "queued", startedAt: null })
-    .where(
-      and(
-        eq(job.status, "running"),
-        ne(job.kind, "transcription"),
-        lt(job.startedAt, new Date(Date.now() - RUNNING_TIMEOUT_MS))
-      )
-    )
+  // A job left running by a worker that died goes back in the queue once;
+  // after a second crash it fails, with its consent or voice rejected.
+  const stale = and(
+    eq(job.status, "running"),
+    ne(job.kind, "transcription"),
+    lt(job.startedAt, new Date(Date.now() - RUNNING_TIMEOUT_MS))
+  )
+  // One transaction, so a failed job never leaves its check pending.
+  await db.transaction(async (tx) => {
+    const crashed = await tx
+      .update(job)
+      .set({
+        status: "failed",
+        error: "worker crashed",
+        input: null,
+        finishedAt: new Date(),
+      })
+      .where(and(stale, gte(job.attempts, MAX_ATTEMPTS)))
+      .returning({ kind: job.kind, params: job.params })
+    for (const { kind, params } of crashed) {
+      if (kind === "consent")
+        await tx
+          .update(voiceConsent)
+          .set({ status: "rejected", reason: "檢查失敗" })
+          .where(eq(voiceConsent.id, String(params.consentId)))
+      if (kind === "voice")
+        await tx
+          .update(voice)
+          .set({ status: "rejected", reason: "檢查失敗" })
+          .where(eq(voice.id, String(params.voiceId)))
+    }
+  })
+  await db.update(job).set({ status: "queued", startedAt: null }).where(stale)
   const until = Date.now() + waitMs
   for (;;) {
     const claimed = await db.execute<{ id: string }>(sql`
-      update ${job} set status = 'running', started_at = now()
+      update ${job}
+      set status = 'running', started_at = now(), attempts = attempts + 1
       where id = (
         select id from ${job} where status = 'queued'
         order by created_at limit 1 for update skip locked
@@ -250,8 +276,12 @@ export async function finishJob(id: string, report: JobReport) {
   if (!row || row.status !== "running") return false
   const finishedAt = new Date()
 
+  // Every write below takes the job only while it is still running, so of
+  // 2 reports racing (a retry, a requeued job's first run) only one lands.
+  const running = and(eq(job.id, id), eq(job.status, "running"))
+
   if (report.kind === "error") {
-    await db
+    const taken = await db
       .update(job)
       .set({
         status: "failed",
@@ -259,7 +289,9 @@ export async function finishJob(id: string, report: JobReport) {
         input: null,
         finishedAt,
       })
-      .where(eq(job.id, id))
+      .where(running)
+      .returning({ id: job.id })
+    if (taken.length === 0) return false
     // A check that failed to run leaves its consent or voice rejected.
     if (row.kind === "consent")
       await db
@@ -289,14 +321,14 @@ export async function finishJob(id: string, report: JobReport) {
         seconds: report.result.duration,
         finishedAt,
       })
-      .where(and(eq(job.id, id), eq(job.status, "running")))
+      .where(running)
       .returning({ id: job.id })
     return taken.length > 0
   }
 
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     if (report.kind === "speech") {
-      await tx
+      const taken = await tx
         .update(job)
         .set({
           status: "done",
@@ -305,13 +337,16 @@ export async function finishJob(id: string, report: JobReport) {
           seconds: report.seconds,
           finishedAt,
         })
-        .where(eq(job.id, id))
-      return
+        .where(running)
+        .returning({ id: job.id })
+      return taken.length > 0
     }
-    await tx
+    const taken = await tx
       .update(job)
       .set({ status: "done", finishedAt })
-      .where(eq(job.id, id))
+      .where(running)
+      .returning({ id: job.id })
+    if (taken.length === 0) return false
     if (report.kind === "consent")
       await tx
         .update(voiceConsent)
@@ -345,8 +380,8 @@ export async function finishJob(id: string, report: JobReport) {
         .where(eq(voice.id, voiceId))
       if (report.ok && !copied) await keepNewest(tx, voiceId)
     }
+    return true
   })
-  return true
 }
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
