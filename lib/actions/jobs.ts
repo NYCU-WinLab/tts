@@ -281,29 +281,32 @@ export async function finishJob(id: string, report: JobReport) {
   const running = and(eq(job.id, id), eq(job.status, "running"))
 
   if (report.kind === "error") {
-    const taken = await db
-      .update(job)
-      .set({
-        status: "failed",
-        error: report.error.slice(0, 500),
-        input: null,
-        finishedAt,
-      })
-      .where(running)
-      .returning({ id: job.id })
-    if (taken.length === 0) return false
-    // A check that failed to run leaves its consent or voice rejected.
-    if (row.kind === "consent")
-      await db
-        .update(voiceConsent)
-        .set({ status: "rejected", reason: "檢查失敗" })
-        .where(eq(voiceConsent.id, String(row.params.consentId)))
-    if (row.kind === "voice")
-      await db
-        .update(voice)
-        .set({ status: "rejected", reason: "檢查失敗" })
-        .where(eq(voice.id, String(row.params.voiceId)))
-    return true
+    // One transaction, so a failed job never leaves its check pending.
+    return db.transaction(async (tx) => {
+      const taken = await tx
+        .update(job)
+        .set({
+          status: "failed",
+          error: report.error.slice(0, 500),
+          input: null,
+          finishedAt,
+        })
+        .where(running)
+        .returning({ id: job.id })
+      if (taken.length === 0) return false
+      // A check that failed to run leaves its consent or voice rejected.
+      if (row.kind === "consent")
+        await tx
+          .update(voiceConsent)
+          .set({ status: "rejected", reason: "檢查失敗" })
+          .where(eq(voiceConsent.id, String(row.params.consentId)))
+      if (row.kind === "voice")
+        await tx
+          .update(voice)
+          .set({ status: "rejected", reason: "檢查失敗" })
+          .where(eq(voice.id, String(row.params.voiceId)))
+      return true
+    })
   }
   if (report.kind !== row.kind) return false
 
