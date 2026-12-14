@@ -23,6 +23,10 @@ export async function POST(
   } else {
     report = (await request.json()) as JobReport
   }
-  const ok = await finishJob(id, report)
+  const header = request.headers.get("x-job-attempt")
+  const attempt = header === null ? undefined : Number(header)
+  if (attempt !== undefined && !Number.isInteger(attempt))
+    return new Response(null, { status: 400 })
+  const ok = await finishJob(id, report, attempt)
   return new Response(null, { status: ok ? 204 : 409 })
 }

@@ -221,8 +221,15 @@ export async function claimNext(worker: string, waitMs: number) {
       returning id`)
     const id = claimed.rows[0]?.id
     if (id) {
+      // attempt tells a report from this claim apart from a late one of an
+      // earlier claim of the same job; the worker sends it back.
       const [row] = await db
-        .select({ id: job.id, kind: job.kind, params: job.params })
+        .select({
+          id: job.id,
+          kind: job.kind,
+          params: job.params,
+          attempt: job.attempts,
+        })
         .from(job)
         .where(eq(job.id, id))
       return row
@@ -268,17 +275,33 @@ export type Transcript = {
   differences?: { expected: string; heard: string; reading: string }[]
 }
 
-export async function finishJob(id: string, report: JobReport) {
+export async function finishJob(
+  id: string,
+  report: JobReport,
+  attempt?: number
+) {
   const [row] = await db
-    .select({ kind: job.kind, params: job.params, status: job.status })
+    .select({
+      kind: job.kind,
+      params: job.params,
+      status: job.status,
+      attempts: job.attempts,
+    })
     .from(job)
     .where(eq(job.id, id))
   if (!row || row.status !== "running") return false
+  // A report from an earlier attempt of a requeued job is stale. Workers
+  // from before the attempt number send none and are taken as before.
+  if (attempt !== undefined && attempt !== row.attempts) return false
   const finishedAt = new Date()
 
   // Every write below takes the job only while it is still running, so of
   // 2 reports racing (a retry, a requeued job's first run) only one lands.
-  const running = and(eq(job.id, id), eq(job.status, "running"))
+  const running = and(
+    eq(job.id, id),
+    eq(job.status, "running"),
+    eq(job.attempts, row.attempts)
+  )
 
   if (report.kind === "error") {
     // One transaction, so a failed job never leaves its check pending.
