@@ -67,7 +67,12 @@ def request(method, path, body=None, headers=None, timeout=60):
         signal.alarm(0)
 
 
+ATTEMPT = None  # the attempt number of the job being run, sent with every report
+
+
 def report(job_id, body, content_type="application/json", headers=None):
+    if ATTEMPT is not None:
+        headers = {"x-job-attempt": str(ATTEMPT), **(headers or {})}
     if content_type == "application/json":
         body = json.dumps(body).encode()
     request("POST", f"/api/worker/jobs/{job_id}", body, {"content-type": content_type, **(headers or {})})
@@ -367,6 +372,8 @@ def main():
         if status == 204:
             continue
         job = json.loads(body)
+        global ATTEMPT
+        ATTEMPT = job.get("attempt")
         try:
             HANDLERS[job["kind"]](job)
         except Exception as e:  # noqa: BLE001  report it, keep serving
