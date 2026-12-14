@@ -128,6 +128,9 @@ export const job = pgTable(
     linkSecret: text(),
     createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
     startedAt: timestamp({ withTimezone: true }),
+    /** How many times the worker took the job; a crash requeues it only
+     * while this is under MAX_ATTEMPTS. */
+    attempts: integer().notNull().default(0),
     finishedAt: timestamp({ withTimezone: true }),
   },
   (t) => [

@@ -24,7 +24,18 @@ export async function withApiKey(
   request: Request,
   handler: (actor: Actor) => Promise<Response>
 ) {
-  const actor = await actorFromApiKey(request.headers.get("authorization"))
+  let actor: Actor | null
+  try {
+    actor = await actorFromApiKey(request.headers.get("authorization"))
+  } catch (error) {
+    // Keycloak could not say whether the key's member is still in the lab.
+    console.error("api key check failed", errorMessage(error))
+    return openaiError(
+      503,
+      "Could not check the API key right now. Try again shortly.",
+      "server_error"
+    )
+  }
   if (!actor)
     return openaiError(
       401,
