@@ -69,6 +69,7 @@ export const revokeApiKey = defineAction({
   description:
     "Revokes one of the signed-in member's API keys by id; calls with it fail from then on.",
   kind: "mutation",
+  destructive: true,
   input: z.object({ id: z.uuid() }),
   run: async (actor, input) => {
     const revoked = await db
