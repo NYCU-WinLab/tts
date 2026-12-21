@@ -19,6 +19,12 @@ Text to speech with cloned voices at tts.winlab.tw: a Next.js app with its own P
 - **MCP sign-in goes through TTS' own OAuth server** (`lib/auth/mcp-oauth.ts`, `/oauth/*`), the portal's and the viewer's design: client ID metadata documents first, dynamic registration as fallback, the preset client `tts-mcp` for the lab plugin, a consent page before Keycloak for every other client, and nothing stored. Every sign-in goes on to Keycloak as `tts-mcp`, so the tokens are Keycloak's and bound to this `/mcp`. Redirects are an allowlist (hosted callbacks, loopback, the Gemini relay); widen it only on purpose.
 - **Observability**: actions run in a span (`action <name>`, with `via` web, api or mcp); send ids and counts, never the text or the audio.
 
+## Patched dependencies
+
+`patches/` holds `bun patch` files, applied by `bun install`.
+
+- `@better-auth/core`: a refused request (4xx) no longer marks its span as an error; 5xx and exceptions still do. When you upgrade better-auth, make the patch again for the new version. `lib/auth/spans.test.ts` fails without it.
+
 ## Verify
 
 `bun run typecheck && bun run lint && bun run format:check && bun run tokens:check && bun run actions:check && bun test lib/auth lib/mcp && bun run build`, on the sandbox, not the MacBook. Then on https://tts.winlab.tw: make a key on /keys, `curl /v1/audio/speech` with voice `cctseng` and play the file; record a voice on /voices and speak in it.
