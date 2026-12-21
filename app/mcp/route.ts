@@ -3,7 +3,8 @@ import { TokenRefused, verifyKeycloakToken } from "@/lib/auth/keycloak-token"
 import { isLabMember } from "@/lib/auth/member"
 import { mcpHandler } from "@/lib/mcp/server"
 
-// RFC 9728: a 401 points the client at the metadata, which names Keycloak.
+// RFC 9728: a 401 points the client at the metadata, which names this site
+// as the authorization server (lib/auth/mcp-oauth.ts).
 const metadata = new URL(
   "/.well-known/oauth-protected-resource/mcp",
   mcpResource

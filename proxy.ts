@@ -20,6 +20,6 @@ export const config = {
   // their own key), guest links (the secret in the link is checked by the
   // page), discovery documents and static files.
   matcher: [
-    "/((?!(?:sign-in|consent|a|v1|api/auth|api/worker|mcp|\\.well-known|_next/static|_next/image)(?:/|$)|icon\\.png$|apple-icon\\.png$).*)",
+    "/((?!(?:sign-in|consent|oauth|a|v1|api/auth|api/worker|mcp|\\.well-known|_next/static|_next/image)(?:/|$)|icon\\.png$|apple-icon\\.png$).*)",
   ],
 }

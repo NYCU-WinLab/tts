@@ -200,6 +200,7 @@ export const shareVoice = defineAction({
   description:
     "Shares the signed-in member's own voice with every lab member (shared true), or makes it private again (shared false).",
   kind: "mutation",
+  destructive: true,
   input: z.object({ id: z.string().min(1), shared: z.boolean() }),
   run: async (actor, input) => {
     const updated = await db
@@ -218,6 +219,7 @@ export const deleteVoice = defineAction({
   description:
     "Deletes the signed-in member's own voice and its recorded sample for good. An admin may delete a voice an admin made.",
   kind: "mutation",
+  destructive: true,
   input: z.object({ id: z.string().min(1) }),
   run: async (actor, input) => {
     const admin = await isAdmin(actor)

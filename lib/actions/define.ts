@@ -35,6 +35,9 @@ export type Action<
   description: string
   /** query reads, mutation writes; MCP marks queries read-only. */
   kind: "query" | "mutation"
+  /** A mutation that removes or overwrites something, or takes access away
+   * (delete, revoke, unshare). MCP marks it destructive. */
+  destructive?: true
   input: Input
   run: (actor: Actor, input: z.infer<Input>) => Promise<Output>
   /** Set only to keep it off MCP, with the reason. */
