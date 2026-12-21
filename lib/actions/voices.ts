@@ -220,6 +220,7 @@ export const deleteVoice = defineAction({
     "Deletes the signed-in member's own voice and its recorded sample for good. An admin may delete a voice an admin made.",
   kind: "mutation",
   destructive: true,
+  confirm: true,
   input: z.object({ id: z.string().min(1) }),
   run: async (actor, input) => {
     const admin = await isAdmin(actor)

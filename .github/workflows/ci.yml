@@ -32,7 +32,7 @@ jobs:
       - run: bun run format:check
       - run: bun run tokens:check
       - run: bun run actions:check
-      - run: bun test lib/auth
+      - run: bun test lib/auth lib/mcp
       - run: python3 -m py_compile worker/worker.py
 
   # Builds the images once, runs deploy/smoke.sh against them and pushes
