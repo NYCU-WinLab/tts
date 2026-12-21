@@ -169,6 +169,7 @@ export const deleteSpeech = defineAction({
     "Deletes one of the signed-in member's speeches from their history: its text and its audio, for good. Its 24-hour link stops working too.",
   kind: "mutation",
   destructive: true,
+  confirm: true,
   input: z.object({ id: z.string().uuid() }),
   run: async (actor, input) => {
     const deleted = await db
